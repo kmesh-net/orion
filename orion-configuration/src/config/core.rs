@@ -153,7 +153,9 @@ impl CaseSensitive<'_> {
         if self.0 {
             self.1.starts_with(prefix)
         } else {
-            prefix.len() <= self.1.len() && prefix.eq_ignore_ascii_case(&self.1[..prefix.len()])
+            // Compare bytes, not &str slices: slicing at prefix.len() panics
+            // when that offset falls inside a multi-byte character.
+            self.1.as_bytes().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
         }
     }
 
@@ -162,8 +164,10 @@ impl CaseSensitive<'_> {
         if self.0 {
             self.1.ends_with(suffix)
         } else {
-            let slen = suffix.len();
-            slen <= self.1.len() && suffix.eq_ignore_ascii_case(&self.1[self.1.len() - slen..])
+            let bytes = self.1.as_bytes();
+            bytes
+                .get(bytes.len().wrapping_sub(suffix.len())..)
+                .is_some_and(|tail| tail.len() == suffix.len() && tail.eq_ignore_ascii_case(suffix.as_bytes()))
         }
     }
 
@@ -172,14 +176,10 @@ impl CaseSensitive<'_> {
         if self.0 {
             self.1.find(needle)
         } else {
-            if needle.len() <= self.1.len() {
-                for i in 0..=(self.1.len() - needle.len()) {
-                    if self.1[i..i + needle.len()].eq_ignore_ascii_case(needle) {
-                        return Some(i);
-                    }
-                }
+            if needle.is_empty() {
+                return Some(0);
             }
-            None
+            self.1.as_bytes().windows(needle.len()).position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
         }
     }
 
@@ -465,5 +465,39 @@ pub mod envoy_conversions {
         RegexBuilder::new(&regex)
             .build()
             .map_err(|e| GenericError::from_msg_with_cause(format!("failed to convert \"{regex}\" into a regex"), e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matcher(pattern: StringMatcherPattern) -> StringMatcher {
+        StringMatcher { ignore_case: true, pattern }
+    }
+
+    #[test]
+    fn ignore_case_non_ascii_does_not_panic() {
+        // Regression: slicing "é" at byte offset 1 used to panic.
+        assert!(!matcher(StringMatcherPattern::Prefix("a".into())).matches("é"));
+        assert!(!matcher(StringMatcherPattern::Suffix("a".into())).matches("é"));
+        assert!(!matcher(StringMatcherPattern::Contains("a".into())).matches("é"));
+        assert!(!matcher(StringMatcherPattern::Exact("a".into())).matches("é"));
+    }
+
+    #[test]
+    fn ignore_case_ascii_still_matches_around_non_ascii() {
+        assert!(matcher(StringMatcherPattern::Prefix("A".into())).matches("aé"));
+        assert!(matcher(StringMatcherPattern::Suffix("A".into())).matches("éa"));
+        assert!(matcher(StringMatcherPattern::Contains("A".into())).matches("éae"));
+        assert!(matcher(StringMatcherPattern::Exact("AbC".into())).matches("aBc"));
+        assert!(!matcher(StringMatcherPattern::Prefix("ab".into())).matches("aé"));
+    }
+
+    #[test]
+    fn case_sensitive_non_ascii_unchanged() {
+        let m = StringMatcher { ignore_case: false, pattern: StringMatcherPattern::Prefix("a".into()) };
+        assert!(!m.matches("é"));
+        assert!(m.matches("abc"));
     }
 }
