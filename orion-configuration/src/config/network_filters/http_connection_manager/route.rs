@@ -354,7 +354,9 @@ impl HashPolicy {
     pub fn apply<B>(&self, hasher: &mut impl Hasher, req: &Request<B>, src_addr: SocketAddr) -> HashPolicyResult {
         let applied = match &self.policy_specifier {
             PolicySpecifier::SourceIp(true) => {
-                src_addr.hash(hasher);
+                // Hash only the IP address, not the ephemeral source port, so
+                // that reconnects from the same client stick to the same host.
+                src_addr.ip().hash(hasher);
                 true
             },
             PolicySpecifier::SourceIp(false) => false,

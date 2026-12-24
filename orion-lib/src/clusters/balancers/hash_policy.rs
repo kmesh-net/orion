@@ -230,7 +230,7 @@ mod test {
             )
             .compute()
             .unwrap(),
-            TestHasher::new().hash(source_ip).finish()
+            TestHasher::new().hash(source_ip.ip()).finish()
         );
 
         assert_eq!(
@@ -241,7 +241,7 @@ mod test {
             )
             .compute()
             .unwrap(),
-            TestHasher::new().hash(source_ip).finish()
+            TestHasher::new().hash(source_ip.ip()).finish()
         );
 
         // Check chains of policies
@@ -253,7 +253,7 @@ mod test {
             )
             .compute()
             .unwrap(),
-            TestHasher::new().hash(HeaderValue::from_static("foo")).hash("bar").hash(source_ip).finish()
+            TestHasher::new().hash(HeaderValue::from_static("foo")).hash("bar").hash(source_ip.ip()).finish()
         );
 
         assert_eq!(
@@ -264,7 +264,7 @@ mod test {
             )
             .compute()
             .unwrap(),
-            TestHasher::new().hash(HeaderValue::from_static("foo")).hash(source_ip).finish()
+            TestHasher::new().hash(HeaderValue::from_static("foo")).hash(source_ip.ip()).finish()
         );
 
         assert_eq!(
@@ -275,7 +275,7 @@ mod test {
             )
             .compute()
             .unwrap(),
-            TestHasher::new().hash("bar").hash(source_ip).finish()
+            TestHasher::new().hash("bar").hash(source_ip.ip()).finish()
         );
 
         assert_eq!(
@@ -308,7 +308,29 @@ mod test {
             )
             .compute()
             .unwrap(),
-            TestHasher::new().hash(HeaderValue::from_static("foo")).hash(source_ip).finish()
+            TestHasher::new().hash(HeaderValue::from_static("foo")).hash(source_ip.ip()).finish()
         );
+    }
+
+    #[test]
+    fn source_ip_hash_ignores_source_port() {
+        let policies = hasher_from_policies([(&PolicySpecifier::SourceIp(true), false)]);
+        let hash_for = |addr: SocketAddr| {
+            HashState::new(&policies, &build_request("https://example.com/", None), addr).compute().unwrap()
+        };
+
+        // Same client IP, different ephemeral ports: the hash must not change,
+        // otherwise ring-hash/Maglev stickiness breaks on every reconnect.
+        let expected = hash_for(SocketAddr::from(([192, 168, 0, 1], 8000)));
+        for port in [8001, 12345, 49152] {
+            assert_eq!(hash_for(SocketAddr::from(([192, 168, 0, 1], port))), expected, "port {port}");
+        }
+
+        // A different client IP still hashes differently.
+        assert_ne!(hash_for(SocketAddr::from(([192, 168, 0, 2], 8000))), expected);
+
+        // Same for IPv6 clients.
+        let v6: std::net::Ipv6Addr = "2001:db8::1".parse().unwrap();
+        assert_eq!(hash_for(SocketAddr::from((v6, 8000))), hash_for(SocketAddr::from((v6, 8001))));
     }
 }
